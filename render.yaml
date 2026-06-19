@@ -1,0 +1,15 @@
+# Render 蓝图：在 Render → New → Blueprint 选本仓库即可自动建 Web Service。
+# DATABASE_URL 部署时手动填（建议用 Neon 免费 Postgres，长期不过期）。
+services:
+  - type: web
+    name: license-server
+    runtime: python
+    plan: free
+    region: singapore
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT
+    envVars:
+      - key: DATABASE_URL
+        sync: false          # 部署向导里粘贴你的 Postgres 连接串
+      - key: ADMIN_TOKEN
+        generateValue: true  # Render 自动生成一个随机口令

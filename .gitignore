@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+codes.db
+*.db
+.venv/
+.idea/
+.vscode/
+.env
+codes.txt
+codes_plain.txt
