@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+build/
+dist/
+*.spec
+.pyarmor/
+.idea/
+
+# 机密：绝不提交
+.env
+codes_plain.txt
+codes.txt
+server/codes.db

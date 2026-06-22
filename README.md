@@ -1,95 +1,82 @@
-# 软件授权激活后端（一码一机 + API Key 池）
+# 豆包搜题助手 · 桌面多模态 AI 答题工具 + 一码一机授权 SaaS
 
-> 一个面向桌面客户端分发的**轻量级授权激活服务**：强制「一码一机」，并在激活时
-> 从 **API Key 池**里为每个授权码分配一个固定的上游 Key（均衡分摊负载），上游密钥不下发到本地明文。
+> 一个我**独立完成「开发 → 打包加壳 → 在线授权 → 商业化分发」全链路**的桌面 AI 工具产品。
+> 截图题目 → 调用多模态大模型识别 → 按题型返回答案 → 一键模拟键盘填入；配套一码一机在线授权后端，强制「一码一机」并按负载分配上游 API Key。
+
+---
+
+## 仓库结构
+
+```
+client/   桌面客户端（Python · customtkinter GUI · 多模态大模型 · 全局热键 · 区域截图 · PyArmor 加壳）
+server/   授权激活后端（Flask · SQLAlchemy · PostgreSQL(Neon) · Gunicorn · 部署 Render）
+```
+
+- 客户端说明见 [client/README.md](client/README.md)
+- 后端部署见 [server/README_deploy.md](server/README_deploy.md)
+
+---
+
+## 整体架构
+
+```
+   桌面客户端 (Windows exe)                         云端
+┌──────────────────────────┐
+│ 截图 → base64 → 多模态大模型 ├──── HTTPS ───►  火山引擎 Ark API（豆包多模态）
+│ 按题型解析答案 → 模拟键盘填入 │
+│ 启动时在线激活            ├──── HTTPS ───►  授权后端 (Flask, server/)
+└──────────────────────────┘                      │ 读写「码↔机器码」绑定 + 分配上游 Key
+                                              Neon PostgreSQL
+```
+
+**两条主链路：**
+1. **答题**：区域截图 → 转 base64 → 调多模态大模型 → 按题型（选择/判断/解答…）格式化答案 → 一键模拟键盘填入。
+2. **授权**：客户端算机器码（注册表 MachineGuid + 计算机名 SHA256）→ 调后端 `/activate` 绑定「码 ↔ 机器码」，服务端是唯一裁判，强制一码一机；激活成功后从 **API Key 池**分配一个固定上游 Key（只存内存、不落盘）。
+
+---
+
+## 截图（demo）
+
+> 截图放在 `client/docs/` 下并在此引用。建议补：
+> 1. 激活窗口 2. 主浮窗界面 3. 区域截图选区 4. AI 识别 / 答案展示 5. 设置（快捷键/模型） 6. 系统托盘
 >
-> 技术栈：**Python · Flask · SQLAlchemy · PostgreSQL（Neon）· Gunicorn**，一键部署到 Render / Railway。
+> 可下载体验的 exe 见本仓库 **Releases**（首次运行输入激活码体验）；完整操作演示视频见（待补流媒体链接）。
 
 ---
 
-## 背景与定位
+## 技术栈
 
-我做了一个**桌面端多模态 AI 助手**（截图 → 调用多模态大模型 → 返回结构化答案），需要解决商业分发中的两个现实问题：
-
-1. **防止授权码被一码多机滥用** —— 一个码只能绑定一台机器，且用过的码不能换机。
-2. **多个用户共享上游大模型 Key 时排队变慢** —— 需要把多个上游 Key 做池化、按负载分摊。
-
-本仓库就是为此实现的**服务端**（客户端为闭源商业产品，不在此公开）。服务端逻辑独立、自包含，可作为**任意需要授权激活 + 上游 Key 分发的客户端**的通用后端。
+- **客户端**：Python · customtkinter · openai(OpenAI 兼容) · pynput(全局热键) · mss/Pillow(截图) · pystray(托盘) · PyArmor(加壳) · PyInstaller(打包)
+- **后端**：Flask · SQLAlchemy · PostgreSQL(Neon) · Gunicorn · 部署于 Render（含 `render.yaml` 蓝图）
+- **大模型**：火山引擎 Ark（豆包多模态），OpenAI 兼容接口，改 `base_url` 即可切换
 
 ---
 
-## 核心设计
-
-### 1）一码一机（机器码绑定）
-- 客户端用「注册表 MachineGuid + 计算机名」算出机器码（SHA256）。
-- 首次激活：把「授权码 ↔ 机器码」原子绑定；同机复核放行；绑到别的机器则拒绝。
-- **服务端是唯一裁判**，本地记录仅作缓存，重装系统才会变。
-
-### 2）API Key 池 + 均衡分配
-- 每个授权码**首次激活**时，从「启用中、绑定数最少」的 Key 中分配一个，**之后固定不变**。
-- 上游 Key 失效时，后台原地替换该行的 Key（id 不变），所有绑定它的码下次激活自动用上新 Key —— 客户**无感知**。
-- 重复激活（每次启动复核）是**纯读取**，不产生高频写入。
-
-### 3）原子并发安全
-- 绑定用 `UPDATE ... WHERE machine_code IS NULL` 配合 `rowcount` 判定，避免并发下两台机器同时抢绑同一个码。
-
----
-
-## 接口
-
-| 方法 | 路径 | 说明 |
-|---|---|---|
-| `GET` | `/health` | 健康检查 |
-| `POST` | `/activate` | `{code, machine}` → 原子绑定/复核，返回分配到的上游 `api_key` |
-| `POST` | `/admin/stats` | `{token}` → 统计 total/used/unused + Key 池负载 |
-| `POST` | `/admin/add_key` | `{token, api_key, label}` → 向 Key 池添加 Key |
-
-管理接口用 `ADMIN_TOKEN` 校验；上游 Key 仅在激活时下发、**客户端只存内存不落盘**。
-
----
-
-## 数据模型
-
-```
-licenses(code PK, machine_code, activated_at, api_key_id)   -- 授权码 ↔ 机器码 ↔ 分配到的 Key
-api_keys(id PK, api_key, label, enabled)                    -- 上游 Key 池
-```
-
-`init_db()` 自带轻量迁移：兼容 PostgreSQL / SQLite，自动补建 `api_keys` 表与 `licenses.api_key_id` 列。
-
----
-
-## 本地运行
+## 快速开始（开发）
 
 ```bash
+# 客户端
+cd client
 pip install -r requirements.txt
-# 不设 DATABASE_URL 时默认用本地 SQLite（codes.db），便于本地调试
-python app.py            # http://127.0.0.1:5000
+copy .env.example .env       # 填 DOUBAO_API_KEY 与 LICENSE_SERVER_URL
+python main.py
 
-# 灌入授权码（一行一个，重复灌不会重复插入）
-python seed_db.py codes.txt
-```
-
-## 部署
-
-一键部署到 Render（含 `render.yaml` 蓝图）或 Railway，数据库建议接 **Neon 免费 Postgres**（持久、常驻）。
-详见 [README_deploy.md](README_deploy.md)。
-
-```
-DATABASE_URL = postgresql://user:pwd@host/db   # 持久库
-ADMIN_TOKEN  = <自定义管理口令>
+# 后端
+cd server
+pip install -r requirements.txt
+python app.py                # 本地默认 SQLite；生产用 Neon PostgreSQL（见 README_deploy.md）
 ```
 
 ---
 
 ## 工程亮点
 
-- **完整闭环的商业化授权系统**：从机器码计算、原子绑定、负载均衡的 Key 池，到云端部署与运维（解绑/换 Key/查用量），覆盖一个真实付费产品需要的服务端能力。
-- **小而稳**：~240 行实现，无多余依赖；并发原子绑定、纯读复核、自动迁移，面向「免费档冷启动 + 长期运行」做了取舍。
-- **数据库无关**：同一套代码 PG / SQLite 通吃，本地零配置即可跑。
+- **完整商业化闭环**：从多模态 AI 能力、桌面 GUI、全局热键/截图，到加壳分发、在线授权、Key 池负载均衡、云端部署运维，一个人全做了。
+- **并发安全的授权**：绑定用 `UPDATE … WHERE machine_code IS NULL` + rowcount 判定，杜绝一码多机与并发抢绑。
+- **密钥不落客户端明文**：上游 Key 由服务端在激活时下发、客户端只存内存——再强的加壳也保护不了内嵌明文 Key，所以敏感校验放服务端。
 
 ---
 
 ## 许可证
 
-MIT。
+MIT，仅供个人与学习用途。
